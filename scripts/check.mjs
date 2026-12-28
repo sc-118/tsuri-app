@@ -15,4 +15,9 @@ const ref = '小小長若中中大大大大中中中中小小小長若中中大�
 [...ref].forEach((r, i) => assert.equal(C.moonInfo(Date.parse('2026-12-01T00:00+09:00') + i * C.DAY).tide[0], r, `12/${i + 1}`));
 let prev; for (let i = 0; i < 60; i++) { const x = C.moonInfo(day + i * C.DAY); if (x.tide !== prev) process.stdout.write(x.tide + '@' + x.lunar + ' '); prev = x.tide; }
 const sc = C.scoreDay(m, day, la, lo); console.log('\nscore', sc.day.toFixed(1), sc.hours.map(h => h.v.toFixed(1)).join(' '), sc.best.map(b => b.h));
+for (const f of Object.keys(C.FISH)) {
+  const a = C.scoreDay(m, day, la, lo, null, f), cold = C.scoreDay(m, day, la, lo, () => ({ sst: 11 }), f), warm = C.scoreDay(m, day, la, lo, () => ({ sst: 18 }), f);
+  console.log(C.FISH[f].n, a.day.toFixed(1), a.hours.map(h => h.v.toFixed(1)).join(' '), a.best.map(b => b.h + '時'));
+  assert(a.hours.every(h => h.v >= 0 && h.v <= 10)); assert(cold.day < warm.day); assert.equal(warm.day, a.day);
+}
 console.log('OK', st.length, '地点');

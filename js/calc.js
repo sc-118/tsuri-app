@@ -85,8 +85,18 @@ export function tideAt(td, t) {
   return { v, phase, bu, rate: (b.v - a.v) * 6, next }; // rate: cm/時
 }
 
+// 魚種ごとの配点(基礎1点+合計9点=10点)。経験則による目安で、釣果データでの検証はしていない
+// flow:潮の動き(best=好む速さ、最大流速比) am/pm:朝夕まずめ night/day:夜・日中 lunar:月 spring:大潮寄り temp:好む水温℃
+export const FISH = {
+  hamachi: { n: 'ハマチ', flow: 3.6, best: 1, am: 3, pm: 2, night: 0, day: .6, lunar: .8, spring: 1, temp: [15, 25], memo: '朝まずめと、潮がよく動く時間を重視。夜は低めにします' },
+  aji: { n: 'アジ', flow: 2.4, best: .6, am: 2.6, pm: 3.4, night: 1.6, day: 0, lunar: .8, spring: .8, temp: [14, 25], memo: '夕まずめから夜を重視。潮は速すぎない流れを好むとします' },
+  ika: { n: 'イカ', flow: 2.4, best: .5, am: 2.8, pm: 3.4, night: 1.6, day: 0, lunar: .8, spring: .8, temp: [15, 25], memo: 'アオリイカ向け。夕まずめから夜と、ゆるやかに動く潮を重視します' },
+};
+export const tempGap = (p, sst) => !p || sst == null ? 0 : sst < p.temp[0] ? sst - p.temp[0] : sst > p.temp[1] ? sst - p.temp[1] : 0;
+
 // ---- 時合スコア(0–10)。根拠は「情報」画面に明記 ----
-export function scoreDay(s, day, lat, lon, wx) {
+export function scoreDay(s, day, lat, lon, wx, fish) {
+  const p = FISH[fish];
   const td = tideDay(s, day), sun = riseSet('sun', day, lat, lon), moon = riseSet('moon', day, lat, lon);
   const near = (t, c, w) => c == null ? 0 : Math.max(0, 1 - Math.abs(t - c) / w);
   const spring = { 大潮: 1, 中潮: .85, 小潮: .55, 長潮: .4, 若潮: .55 }[moonInfo(day).tide];
@@ -97,16 +107,23 @@ export function scoreDay(s, day, lat, lon, wx) {
     const mazume = Math.max(near(t, sun.rise, 1.75 * H), near(t, sun.set, 1.75 * H));
     const lunar = Math.max(near(t, moon.transit, 1.5 * H), near(t, moon.anti, 1.5 * H), .7 * near(t, moon.rise, H), .7 * near(t, moon.set, H));
     let v = 1 + 3.8 * flow + 3 * mazume + 1.2 * lunar + spring;
+    const light = Math.max(0, Math.min(1, Math.min(t - sun.rise, sun.set - t) / H + .5)); // 0=夜 1=日中
+    if (p) {
+      const fit = Math.max(0, 1 - Math.abs(flow - p.best) / Math.max(p.best, 1 - p.best));
+      // まずめと夜・日中は、足し合わせず高い方を採る
+      v = 1 + p.flow * fit + Math.max(p.am * near(t, sun.rise, 1.75 * H), p.pm * near(t, sun.set, 1.75 * H), p.night * (1 - light), p.day * light) + p.lunar * lunar + p.spring * spring;
+      v = 1 + (v - 1) * 9 / (p.flow + Math.max(p.am, p.pm) + p.lunar + p.spring);
+    }
     const w = wx?.(t); let bad = 0;
-    if (w) { if (w.wind != null) bad += Math.max(0, w.wind - 5) * .5; if (w.wave != null) bad += Math.max(0, w.wave - 1) * 1.5; if (w.rain != null) bad += Math.min(2, w.rain * .3); }
-    return { h, v: Math.max(0, Math.min(10, v - bad)), flow, mazume, lunar, bad };
+    if (w) { if (w.wind != null) bad += Math.max(0, w.wind - 5) * .5; if (w.wave != null) bad += Math.max(0, w.wave - 1) * 1.5; if (w.rain != null) bad += Math.min(2, w.rain * .3); bad += Math.min(3, Math.abs(tempGap(p, w.sst)) * .5); }
+    return { h, v: Math.max(0, Math.min(10, v - bad)), flow, mazume, lunar, bad, night: light < .3 };
   });
   // 1日の値は、良い4時間の平均
   const top = [...hours].sort((a, b) => b.v - a.v);
   return { hours, day: top.slice(0, 4).reduce((a, x) => a + x.v, 0) / 4, best: windows(hours), sun, moon, td };
 }
 function windows(hs) { // 重ならない上位2つの2時間枠
-  const w = hs.slice(0, 23).map((x, i) => ({ h: i, v: (x.v + hs[i + 1].v) / 2, mazume: Math.max(x.mazume, hs[i + 1].mazume), flow: Math.max(x.flow, hs[i + 1].flow), lunar: Math.max(x.lunar, hs[i + 1].lunar) })).sort((a, b) => b.v - a.v);
+  const w = hs.slice(0, 23).map((x, i) => ({ h: i, v: (x.v + hs[i + 1].v) / 2, mazume: Math.max(x.mazume, hs[i + 1].mazume), flow: Math.max(x.flow, hs[i + 1].flow), lunar: Math.max(x.lunar, hs[i + 1].lunar), night: x.night && hs[i + 1].night })).sort((a, b) => b.v - a.v);
   return [w[0], w.find(x => Math.abs(x.h - w[0].h) > 3)].filter(Boolean);
 }
 export function nearest(list, lat, lon) {

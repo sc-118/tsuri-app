@@ -43,7 +43,16 @@ function ranked(s) {
   l.sort((a, b) => a.cost - b.cost); if (nearMemo.size > 200) nearMemo.clear(); nearMemo.set(k, l); return l;
 }
 const near = s => { const f = s.id !== 'gps' && s.id !== 'tmp' && stSel[s.id], t = f && stations.find(x => x.id === f); return t ? C.nearest([t], s.lat, s.lon) : ranked(s)[0]; }, at = t => wxAt(wx, t), today = () => C.dayStart(Date.now());
-const score = (d, s = spot) => C.scoreDay(near(s).s, d, s.lat, s.lon, wxKey(s) === wxKey(spot) ? at : null);
+let fish = store.get('fish', ''); if (!C.FISH[fish]) fish = '';
+// 水温は変化がゆるやかなので、予報のない日も前後30日は手元の平均値で代用する
+const meanSst = () => { const a = (wx?.m?.sea_surface_temperature || []).filter(v => v != null); return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null; };
+function score(d, f = fish) {
+  const m = Math.abs(d - today()) < 30 * DAY ? meanSst() : null;
+  return C.scoreDay(near(spot).s, d, spot.lat, spot.lon, t => { const w = at(t); return w ? { ...w, sst: w.sst ?? m } : m == null ? null : { sst: m }; }, f);
+}
+const setFish = f => { fish = f; store.set('fish', f); render(); };
+const chips = () => `<div class="fish" role="group" aria-label="狙う魚">${[['', '指定なし'], ...Object.entries(C.FISH).map(([k, p]) => [k, p.n])].map(([k, n]) => `<button data-fish="${k}" aria-pressed="${k === fish}">${n}</button>`).join('')}</div>`;
+const bindFish = () => { for (const b of view.querySelectorAll('[data-fish]')) b.onclick = () => setFish(b.dataset.fish); };
 const tab = () => ({ home: 1, points: 1, map: 1, log: 1, info: 1, calendar: 1 })[location.hash.slice(1)] ? location.hash.slice(1) : 'home';
 const go = h => { if (tab() === h) render(); else location.hash = h; };
 
@@ -103,10 +112,10 @@ function home() {
   const arrow = d => d == null ? '' : `<svg class="arr" viewBox="0 0 24 24" aria-hidden="true"><path transform="rotate(${d + 180} 12 12)" d="m12 2 7 20-7-5-7 5Z"/></svg>`;
   let mw = 0, mg = 0, mv = 0; for (let h = 0; h < 24; h++) { const w = at(day + h * H); if (w) { mw = Math.max(mw, w.wind || 0); mg = Math.max(mg, w.gust || 0); mv = Math.max(mv, w.wave || 0); } }
   const danger = mw >= 10 || mg >= 15 || mv >= 1.5;
-  const why = b => [b.mazume > .4 && (b.h < 12 ? '朝まずめ' : '夕まずめ'), b.flow > .5 && '潮がよく動く', b.lunar > .5 && '月の時合'].filter(Boolean).join('、') || '一日の中では比較的よい時間';
+  const why = b => [b.mazume > .4 ? (b.h < 12 ? '朝まずめ' : '夕まずめ') : b.night && C.FISH[fish]?.night && '夜の時間帯', C.FISH[fish]?.best < 1 ? b.flow > .3 && b.flow < .85 && '潮がほどよく動く' : b.flow > .5 && '潮がよく動く', b.lunar > .5 && '月の時合'].filter(Boolean).join('、') || '一日の中では比較的よい時間';
   view.innerHTML = `<div class="head"><div class="t"><h1><button id="spotBtn">${esc(spot.name)}</button></h1><small>潮位:${esc(st.n)}検潮所${dist > 2 ? `(${dist.toFixed(0)}km)` : ''}で計算 <button id="stBtn" class="lk">変更</button></small></div>
     <button class="sq" id="gpsBtn" aria-label="GPSで現在地に合わせる" aria-pressed="${spot.id === 'gps'}">${ic('gps')}</button><button class="sq ghost ${isFav(spot) ? 'on' : ''}" id="fav" aria-label="マイポイントに登録">${ic('heart')}</button></div>
-  <div class="dates"><button class="sq" id="prev" aria-label="前の日">${ic('l')}</button><div class="d">${label(day)}<span class="tn">${mi.tide}</span></div><button class="sq" id="next" aria-label="次の日">${ic('r')}</button><button class="sq" id="calBtn" aria-label="カレンダー">${ic('cal')}</button></div>
+  <div class="dates"><button class="sq" id="prev" aria-label="前の日">${ic('l')}</button><div class="d">${label(day)}<span class="tn">${mi.tide}</span></div><button class="sq" id="next" aria-label="次の日">${ic('r')}</button><button class="sq" id="calBtn" aria-label="カレンダー">${ic('cal')}</button></div>${chips()}
   <div class="read" id="read"></div><svg id="chart" tabindex="0" role="img" aria-label="潮位グラフ。左右キーで時刻を移動"></svg>
   ${wxState === 'err' && !W.some(Boolean) ? '' : `<div class="wx">${row('天気', (w, t) => wic(w.code, !(t >= (sc.sun.rise ?? 0) - H && t < sc.sun.set)))}${row('気温℃', w => f0(w.temp), 1)}${row('雨mm', (w, t) => f1(rain3(wx, t)))}${row('降水%', w => f0(w.pop), 1)}
   ${row('風向', w => arrow(w.dir) + `<span class="dir">${dir(w.dir)}</span>`)}${row('風m/s', w => flag(w.wind, 10, f1(w.wind)), 1)}${row('突風', w => flag(w.gust, 15, f1(w.gust)))}
@@ -114,9 +123,11 @@ function home() {
   ${wxState === 'err' ? `<div class="note"><p><b>${inClaude ? 'Claude内の表示では、天気・風・波を読み込めません。' : '天気・風・波を取得できませんでした。'}</b>${wx ? `${label(C.dayStart(wx.at))} ${hm(wx.at)} に取得した予報を表示しています。` : '潮汐・日の出入・月は端末内で計算しているため、そのまま使えます。'}</p>${inClaude ? '<p>サイトとして公開すると表示されます。</p>' : '<div class="row"><button id="retry">もう一度取得</button></div>'}</div>`
     : `<p class="pad"><small>${wxState === 'load' ? '予報を取得しています…' : `予報 ${hm(wx.at)} 取得${wx.part ? `(${wx.part}は取得できず)` : ''} / 矢印は風・波の進む向き / 雨は3時間の合計`}</small></p>`}
   ${danger ? `<div class="note warn"><b>荒れる予報です</b><p>最大 風速${f1(mw)}m/s・突風${f1(mg)}m/s・波高${f1(mv)}m。釣行の前に気象庁の警報・注意報を確認してください。</p></div>` : ''}
-  <h2 class="pad">この日の狙い目</h2><div class="best">${sc.best.map(b => `<div><b>${b.h}:00–${b.h + 2}:00</b>${why(b)}</div>`).join('')}<div><b class="sc">${sc.day.toFixed(1)}<small> / 10</small></b>時合スコア</div></div>
+  <h2 class="pad">この日の${fish ? C.FISH[fish].n + 'の' : ''}狙い目</h2><div class="best">${sc.best.map(b => `<div><b>${b.h}:00–${b.h + 2}:00</b>${why(b)}</div>`).join('')}<div><b class="sc">${sc.day.toFixed(1)}<small> / 10</small></b>時合スコア</div></div>${tempNote()}
+  <h2 class="pad">この日の魚くらべ</h2><div class="cmp">${Object.entries(C.FISH).map(([k, p]) => ({ k, p, s: k === fish ? sc : score(day, k) })).sort((a, b) => b.s.day - a.s.day).map(({ k, p, s }) => `<button data-fish="${k}" aria-pressed="${k === fish}"><span>${p.n}</span><i><u style="width:${s.day * 10}%"></u></i><b>${s.day.toFixed(1)}</b><small>${s.best[0].h}–${s.best[0].h + 2}時</small></button>`).join('')}</div>
   <h2 class="pad">今後8日間</h2><div class="week">${Array.from({ length: 8 }, (_, i) => { const d = today() + i * DAY, p = parts(d), w = at(d + 12 * H); return `<button data-d="${d}" aria-pressed="${d === day}"><span class="${p.wd === 0 ? 'su' : p.wd === 6 ? 'sa' : ''}">${p.d}日(${p.w})</span><small>${C.moonInfo(d).tide}</small>${w ? wic(w.code) : ''}<span class="sc">${score(d).day.toFixed(1)}</span></button>`; }).join('')}</div>
   <h2 class="pad">月と太陽</h2><div class="moon">${moonSvg(mi.elong, 104)}<dl><dt>月齢</dt><dd>${mi.age.toFixed(1)}</dd><dt>旧暦</dt><dd>${mi.lunar}</dd><dt>月の出・入</dt><dd>${sc.moon.rise ? hm(sc.moon.rise) : 'なし'}・${sc.moon.set ? hm(sc.moon.set) : 'なし'}</dd><dt>日の出・入</dt><dd>${hm(sc.sun.rise)}・${hm(sc.sun.set)}</dd></dl></div>`;
+  bindFish();
   const mv1 = n => { day += n * DAY; sel = null; render(); };
   $('#prev').onclick = () => mv1(-1); $('#next').onclick = () => mv1(1); $('#calBtn').onclick = () => { month = null; go('calendar'); }; $('#spotBtn').onclick = () => go('points'); $('#gpsBtn').onclick = () => locate(); $('#fav').onclick = () => toggleFav(spot); $('#stBtn').onclick = chooseStation;
   if ($('#retry')) $('#retry').onclick = () => { loadWx(true); render(); };
@@ -147,6 +158,10 @@ function chart(sc) {
   $('#read').innerHTML = `<div><small>${isNow ? '現在 ' : ''}${hm(Math.min(t, e - 6e4))}</small><br><b>${f0(a.v)}<i>cm</i></b></div><div><strong>${a.phase}${a.bu == null ? '' : a.bu.toFixed(1) + '分'}</strong><br><small>${a.next ? `次の${a.next.hi ? '満潮' : '干潮'} ${hm(a.next.t)}` : ''}</small></div><div class="r">${w ? `<strong>${dir(w.dir)} ${f1(w.wind)}<small>m/s</small></strong><br><small>波 ${f1(w.wave)}m・${f0(w.temp)}℃</small>` : '<small>風・波<br>データなし</small>'}</div>`;
 }
 
+function tempNote() {
+  const p = C.FISH[fish], m = at(day + DAY / 2)?.sst ?? (Math.abs(day - today()) < 30 * DAY ? meanSst() : null), g = C.tempGap(p, m); if (!p || m == null) return '';
+  return `<p class="pad">水温 約${f1(m)}℃。${p.n}の目安(${p.temp[0]}〜${p.temp[1]}℃)${g ? `より${g < 0 ? '低い' : '高い'}ため減点しています。` : 'の範囲内です。'}</p>`;
+}
 function chooseStation() {
   const cur = near(spot).s.id;
   dlg.innerHTML = `<form method="dialog"><h1>潮位の検潮所</h1><p class="sub">同じ湾・同じ海に面した検潮所を選ぶと、実際の潮に近づきます。</p>${ranked(spot).slice(0, 6).map(o => `<button value="${o.s.id}" style="width:100%;margin-top:8px;justify-content:space-between" aria-pressed="${o.s.id === cur}"><span>${esc(o.s.n)}</span><span>${o.km.toFixed(0)}km</span></button>`).join('')}<div class="row"><button value="no" class="ghost">閉じる</button></div></form>`;
@@ -156,11 +171,11 @@ function chooseStation() {
 function calendar() {
   if (!month) { const p = parts(day); month = [p.y, p.m]; }
   const [y, m] = month, first = Date.UTC(y, m - 1, 1) - C.JST, n = new Date(Date.UTC(y, m, 0)).getUTCDate(), wd = parts(first).wd;
-  view.innerHTML = `<div class="head"><button id="back" class="sq" aria-label="潮見に戻る">${ic('l')}</button><div class="t"><h1>${esc(spot.name)}</h1></div></div><div class="dates"><button id="pm" class="sq" aria-label="前の月">${ic('l')}</button><div class="d">${y}年${m}月</div><button id="nm" class="sq" aria-label="次の月">${ic('r')}</button><button id="tm">今日</button></div>
+  view.innerHTML = `<div class="head"><button id="back" class="sq" aria-label="潮見に戻る">${ic('l')}</button><div class="t"><h1>${esc(spot.name)}</h1></div></div><div class="dates"><button id="pm" class="sq" aria-label="前の月">${ic('l')}</button><div class="d">${y}年${m}月</div><button id="nm" class="sq" aria-label="次の月">${ic('r')}</button><button id="tm">今日</button></div>${chips()}
   <div class="cal">${[...'日月火水木金土'].map((w, i) => `<span class="w ${i ? i === 6 ? 'sa' : '' : 'su'}">${w}</span>`).join('')}${'<span></span>'.repeat(wd)}${Array.from({ length: n }, (_, i) => { const d = first + i * DAY, mi = C.moonInfo(d), k = (wd + i) % 7; return `<button data-d="${d}" aria-pressed="${d === day}"><span class="n ${k ? k === 6 ? 'sa' : '' : 'su'}">${i + 1}</span><span class="k ${mi.tide === '大潮' ? 'big' : ''}">${mi.tide}</span>${moonSvg(mi.elong, 30)}<span class="sc">${score(d).day.toFixed(1)}</span></button>`; }).join('')}</div>
-  <p class="pad"><small>黄色の数字は時合スコア(10点満点)。予報のある日は風・波・雨で減点しています。</small></p>`;
+  <p class="pad"><small>黄色の数字は${fish ? C.FISH[fish].n + 'の' : ''}時合スコア(10点満点)。予報のある日は風・波・雨で減点しています。</small></p>`;
   const mv = k => { const d = new Date(Date.UTC(y, m - 1 + k, 1)); month = [d.getUTCFullYear(), d.getUTCMonth() + 1]; render(); };
-  $('#back').onclick = () => go('home'); $('#pm').onclick = () => mv(-1); $('#nm').onclick = () => mv(1); $('#tm').onclick = () => { day = today(); month = null; render(); };
+  bindFish(); $('#back').onclick = () => go('home'); $('#pm').onclick = () => mv(-1); $('#nm').onclick = () => mv(1); $('#tm').onclick = () => { day = today(); month = null; render(); };
   for (const b of view.querySelectorAll('.cal button')) b.onclick = () => { day = +b.dataset.d; sel = null; go('home'); };
 }
 
@@ -221,8 +236,8 @@ function envAt(s, t) {
   return `${C.moonInfo(d).tide} ${a.phase}${a.bu == null ? '' : a.bu.toFixed(0) + '分'} ${f0(a.v)}cm` + (w ? ` / ${dir(w.dir)} ${f1(w.wind)}m/s 波${f1(w.wave)}m ${f0(w.temp)}℃` : '');
 }
 function editLog(x) {
-  const loc = t => new Date(t + C.JST).toISOString().slice(0, 16), dr = x ? {} : store.get('draft', {}), v = x || { t: Date.now(), n: 1, ...dr }, s = x ? find(x.sid) || spot : spot, init = loc(v.t);
-  dlg.innerHTML = `<form method="dialog"><h1>${x ? '記録を直す' : '釣果を記録'}</h1><p class="sub">${esc(x ? x.place : s.name)}</p><label>魚<input id="fi" required list="fl" value="${esc(v.fish)}"></label><datalist id="fl">${'アジ,サバ,イワシ,メバル,カサゴ,クロダイ,メジナ,マダイ,スズキ,ブリ,サワラ,タチウオ,ヒラメ,マゴチ,シロギス,カレイ,アオリイカ,マダコ'.split(',').map(f => `<option>${f}`).join('')}</datalist><div class="two"><label>サイズ(cm)<input id="si" type="number" inputmode="decimal" min="0" step="0.1" value="${esc(v.size)}"></label><label>数<input id="nu" type="number" inputmode="numeric" min="1" value="${esc(v.n)}"></label></div><label>日時<input id="ti" type="datetime-local" required value="${init}"></label><label>仕掛け・メモ<textarea id="me" rows="2">${esc(v.memo)}</textarea></label><div class="row"><button class="main" value="ok">保存する</button><button value="no" formnovalidate>やめる</button></div></form>`;
+  const loc = t => new Date(t + C.JST).toISOString().slice(0, 16), dr = x ? {} : { fish: C.FISH[fish] && fish !== 'ika' ? C.FISH[fish].n : fish ? 'アオリイカ' : '', ...store.get('draft', {}) }, v = x || { t: Date.now(), n: 1, ...dr }, s = x ? find(x.sid) || spot : spot, init = loc(v.t);
+  dlg.innerHTML = `<form method="dialog"><h1>${x ? '記録を直す' : '釣果を記録'}</h1><p class="sub">${esc(x ? x.place : s.name)}</p><label>魚<input id="fi" required list="fl" value="${esc(v.fish)}"></label><datalist id="fl">${'ハマチ,アジ,アオリイカ,サバ,イワシ,メバル,カサゴ,クロダイ,メジナ,マダイ,スズキ,ブリ,サワラ,タチウオ,ヒラメ,マゴチ,シロギス,カレイ,マダコ,ヤリイカ,ケンサキイカ'.split(',').map(f => `<option>${f}`).join('')}</datalist><div class="two"><label>サイズ(cm)<input id="si" type="number" inputmode="decimal" min="0" step="0.1" value="${esc(v.size)}"></label><label>数<input id="nu" type="number" inputmode="numeric" min="1" value="${esc(v.n)}"></label></div><label>日時<input id="ti" type="datetime-local" required value="${init}"></label><label>仕掛け・メモ<textarea id="me" rows="2">${esc(v.memo)}</textarea></label><div class="row"><button class="main" value="ok">保存する</button><button value="no" formnovalidate>やめる</button></div></form>`;
   const read = () => ({ fish: $('#fi').value.trim(), size: $('#si').value, n: +$('#nu').value || 1, memo: $('#me').value.trim() });
   if (!x) dlg.oninput = () => store.set('draft', read()); else dlg.oninput = null;
   dlg.onclose = () => { if (dlg.returnValue !== 'ok') return; const r = read(), raw = $('#ti').value, t = raw === init ? (x ? x.t : Date.now()) : Date.parse(raw + '+09:00'); if (!r.fish || !isFinite(t)) return;
@@ -235,7 +250,8 @@ function info() {
   view.innerHTML = `<div class="head"><h1 class="t">警報・設定</h1></div><div class="pad"><h2>気象庁の最新情報を開く</h2><div class="links">${[['雨雲の動き(雨レーダー)', 'https://www.jma.go.jp/bosai/nowc/' + z], ['気象警報・注意報', 'https://www.jma.go.jp/bosai/warning/'], ['津波情報', 'https://www.jma.go.jp/bosai/map.html#contents=tsunami'], ['海上警報', 'https://www.jma.go.jp/bosai/seawarning/']].map(([n, u]) => `<a href="${u}" target="_blank" rel="noopener">${n}${ic('r')}</a>`).join('')}</div>
   <p>海の事故は<a href="tel:118" style="color:var(--tide)"><b>118番</b></a>(海上保安庁)</p>
   <h2>GPS</h2><label class="sw"><input type="checkbox" id="fo" ${follow ? 'checked' : ''}>アプリを開いている間、現在地に自動で追従する</label><p class="sub">${esc(gpsMsg) || (gps ? `前回の測位:${hm(gps.t)}(誤差 約${Math.round(gps.acc)}m)` : 'まだ測位していません。')}移動すると、最寄りの検潮所と予報の地点が自動で切り替わります。</p>
-  <h2>時合スコアの決め方</h2><p>1時間ごとに次を足し、10点満点にしています。1日の点は、よい4時間の平均です。</p><ul><li>潮の動く速さ:最大3.8点</li><li>日の出・日の入の前後(まずめ):最大3点</li><li>月の南中・真裏・出入り:最大1.2点</li><li>大潮〜長潮の区分:0.4〜1点、基礎点1点</li><li>風5m/s超、波1m超、雨は減点</li></ul><p class="sub">一般的な釣りの経験則を点数にした目安で、釣果データで検証したものではありません。</p>
+  <h2>時合スコアの決め方</h2><p>魚を選ばない時は、1時間ごとに次を足し、10点満点にしています。1日の点は、よい4時間の平均です。</p><ul><li>潮の動く速さ:最大3.8点</li><li>日の出・日の入の前後(まずめ):最大3点</li><li>月の南中・真裏・出入り:最大1.2点</li><li>大潮〜長潮の区分:0.4〜1点、基礎点1点</li><li>風5m/s超、波1m超、雨は減点</li></ul><p class="sub">一般的な釣りの経験則を点数にした目安で、釣果データで検証したものではありません。</p>
+  <h2>魚種別スコアの決め方</h2><p>魚ごとに、潮・まずめ・昼夜・月の配点を変えています。水温が目安から外れると、1℃につき0.5点(最大3点)減点します。</p><ul>${Object.values(C.FISH).map(p => `<li><b>${p.n}</b>(目安水温 ${p.temp[0]}〜${p.temp[1]}℃):${p.memo}</li>`).join('')}</ul><p class="sub">これも経験則による目安です。魚の回遊や地域差は反映していません。</p>
   <h2>データについて</h2><p class="sub">潮位は検潮所の調和定数から計算した天文潮位で、最低水面からの高さです。気圧や風による変動は含まず、気象庁の2026年潮汐表と比べると、松山・東京・大阪・博多・高知・那覇で毎時潮位の差は平均的に3〜6cm(最大17cm)でした。航海には使わないでください。検潮所から離れた場所や湾の奥では、時刻と高さがずれます。</p><p class="sub">波の予報は沖合の格子の値です。港内や磯際の波とは異なります。予報の取得時に、地点の緯度経度を約1km単位に丸めてOpen-Meteoへ送ります。</p><p class="sub">出典:TICON-4 (CC BY 4.0)、@neaps/tide-database・tide-predictor (MIT)、天気と波 <a href="https://open-meteo.com/" style="color:inherit">Open-Meteo</a> (CC BY 4.0)、海岸線 Natural Earth</p></div>`;
   $('#fo').onchange = e => { setFollow(e.target.checked); if (e.target.checked) toast('GPS追従を始めました'); };
 }
